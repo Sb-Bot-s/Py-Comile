@@ -1,0 +1,87 @@
+name: Termux Pip Repo Builder
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: 'Nombre del paquete en PyPI (ej: cryptography) o URL de Git'
+        required: true
+        type: string
+
+permissions:
+  contents: write # Permiso crucial para que el bot pueda publicar en la rama gh-pages
+
+jobs:
+  build_and_deploy:
+    name: Compilar y Desplegar
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout rama principal
+        uses: actions/checkout@v4
+
+      # 1. Descargar las wheels que ya habías compilado antes para no borrarlas
+      - name: Descargar historial de la rama gh-pages
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: public-repo
+        continue-on-error: true # Si es la primera vez que corre, ignorará el fallo de que no exista la rama
+
+      - name: Asegurar existencia de la carpeta de salida
+        run: mkdir -p public-repo
+
+      # 2. Configurar QEMU para emular ARM64
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      # 3. Ejecutar la compilación mediante Docker y Termux
+      - name: Compilar paquete con Pip Wheel en Termux
+        run: |
+          docker run --rm --platform linux/arm64 \
+            -v ${{ github.workspace }}:/workspace \
+            -w /workspace \
+            termux/termux-docker:latest \
+            bash -c "
+              # Actualizar el entorno e instalar compiladores
+              pkg update -y && pkg upgrade -y &&
+              pkg install -y python python-pip clang make cmake rust binutils git openssl &&
+              pip install --upgrade pip setuptools wheel &&
+              
+              cd /workspace/public-repo &&
+              
+              # Lógica inteligente: Detectar si es un repositorio Git o un paquete de PyPI
+              if [[ \"${{ github.event.inputs.package }}\" == http* ]]; then
+                echo 'Detectada URL de Git. Clonando y compilando...' &&
+                git clone \"${{ github.event.inputs.package }}\" source_code &&
+                pip wheel ./source_code &&
+                rm -rf source_code;
+              else
+                echo 'Detectado paquete de PyPI. Compilando desde origen...' &&
+                pip wheel --no-binary :all: \"${{ github.event.inputs.package }}\";
+              fi
+            "
+
+      # 4. Crear/Actualizar el índice HTML para que pip pueda leerlo como un repositorio
+      - name: Generar Index HTML
+        run: |
+          cd public-repo
+          echo "<html><head><title>Termux Personal Pip Repo</title></head><body>" > index.html
+          echo "<h1>Mis Paquetes Personalizados para Termux (aarch64)</h1>" >> index.html
+          echo "<hr>" >> index.html
+          for file in *.whl; do
+            if [ -f "$file" ]; then
+              echo "<a href=\"$file\">$file</a><br>" >> index.html
+            fi
+          done
+          echo "</body></html>" >> index.html
+
+      # 5. Subir todo a la rama gh-pages (GitHub Pages)
+      - name: Desplegar a GitHub Pages
+        uses: JamesIves/github-pages-deploy-action@v4
+        with:
+          folder: public-repo
+          branch: gh-pages
+          clean: true # Limpia la rama gh-pages pero mantiene el historial porque lo descargamos en el Paso 1
