@@ -46,6 +46,7 @@ jobs:
             termux/termux-docker:latest \
             bash -c "
               # Actualizar el entorno e instalar compiladores
+              export ANDROID_API_LEVEL=29 &&
               pkg update -y && pkg upgrade -y &&
               pkg install -y python python-pip clang make cmake rust binutils git openssl &&
               pip install --upgrade pip setuptools wheel &&
